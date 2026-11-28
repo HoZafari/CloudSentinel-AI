@@ -1,0 +1,47 @@
+import json
+from cloudsentinel.scanner import TerraformPlanScanner
+from cloudsentinel.models import Severity
+
+
+def plan(kind, after):
+    return {"resource_changes": [{"address": "example.resource", "type": kind,
+            "change": {"actions": ["create"], "after": after}}]}
+
+
+def test_detects_wildcard_aws_iam_policy():
+    p = plan("aws_iam_policy", {"policy": json.dumps({"Statement": [{"Action": "*", "Resource": "*"}]})})
+    report = TerraformPlanScanner().scan(p)
+    assert report.decision == "block"
+    assert report.findings[0].severity == Severity.CRITICAL
+
+
+def test_detects_public_ssh_security_group():
+    report = TerraformPlanScanner().scan(plan("aws_security_group", {"ingress": [{"cidr_blocks": ["0.0.0.0/0"], "from_port": 22, "to_port": 22}]}))
+    assert any(item.rule_id == "AWS-NET-001" for item in report.findings)
+
+
+def test_detects_azure_public_blob_access():
+    report = TerraformPlanScanner().scan(plan("azurerm_storage_account", {"allow_blob_public_access": True}))
+    assert any(item.rule_id == "AZ-STO-001" for item in report.findings)
+
+
+def test_detects_gcp_public_iam_member():
+    report = TerraformPlanScanner().scan(plan("google_project_iam_member", {"member": "allUsers"}))
+    assert any(item.rule_id == "GCP-IAM-001" for item in report.findings)
+
+
+def test_detects_privileged_kubernetes_container():
+    after = {"spec": {"container": [{"security_context": {"privileged": True}}]}}
+    report = TerraformPlanScanner().scan(plan("kubernetes_pod", after))
+    assert any(item.rule_id == "K8S-SEC-001" for item in report.findings)
+
+
+def test_deletion_is_not_misreported_as_new_exposure():
+    p = {"resource_changes": [{"address": "x", "type": "aws_s3_bucket", "change": {"actions": ["delete"], "after": {"acl": "public-read"}}}]}
+    assert TerraformPlanScanner().scan(p).findings == ()
+
+
+def test_invalid_plan_fails_closed():
+    import pytest
+    with pytest.raises(ValueError):
+        TerraformPlanScanner().scan({"resource_changes": "not-a-list"})
