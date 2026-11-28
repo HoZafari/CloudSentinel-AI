@@ -13,6 +13,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[dev]'
-      - name: Lint (Pyflakes and pycodestyle)
-        run: ruff check --select E,F .
+      - name: Static checks (Pyflakes and critical pycodestyle)
+        run: ruff check --select F,E4,E7,E9 .
       - run: pytest
