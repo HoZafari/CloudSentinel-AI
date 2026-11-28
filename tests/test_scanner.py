@@ -34,9 +34,9 @@ def test_unknown_resource_type_requires_review():
     assert any(item.rule_id == "TF-COVERAGE-001" for item in report.findings)
 
 
-def test_malformed_resource_change_requires_review():
+def test_malformed_resource_change_fails_closed():
     report = TerraformPlanScanner().scan({"resource_changes": [None]})
-    assert report.decision == "review"
+    assert report.decision == "block"
     assert any(item.rule_id == "TF-INPUT-001" for item in report.findings)
 
 
