@@ -51,7 +51,7 @@ class TerraformPlanScanner:
 
     @staticmethod
     def _invalid_finding(address: str, rationale: str) -> Finding:
-        return Finding("TF-INPUT-001", "terraform", address, Severity.HIGH,
+        return Finding("TF-INPUT-001", "terraform", address, Severity.MEDIUM,
                        "Terraform plan data could not be analysed", rationale,
                        "Regenerate and validate the plan JSON; do not treat this resource as safe.")
 
