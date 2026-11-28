@@ -1,4 +1,6 @@
 import json
+import pytest
+
 from cloudsentinel.scanner import TerraformPlanScanner
 from cloudsentinel.models import Severity
 
@@ -13,6 +15,34 @@ def test_detects_wildcard_aws_iam_policy():
     report = TerraformPlanScanner().scan(p)
     assert report.decision == "block"
     assert report.findings[0].severity == Severity.CRITICAL
+
+
+def test_malformed_iam_policy_fails_closed():
+    report = TerraformPlanScanner().scan(plan("aws_iam_policy", {"policy": "{broken"}))
+    assert report.decision == "block"
+    assert any(item.rule_id == "AWS-IAM-002" for item in report.findings)
+
+
+def test_missing_iam_statement_fails_closed():
+    report = TerraformPlanScanner().scan(plan("aws_iam_policy", {"policy": "{}"}))
+    assert any(item.rule_id == "AWS-IAM-002" for item in report.findings)
+
+
+def test_unknown_resource_type_requires_review():
+    report = TerraformPlanScanner().scan(plan("aws_new_service_resource", {"setting": True}))
+    assert report.decision == "review"
+    assert any(item.rule_id == "TF-COVERAGE-001" for item in report.findings)
+
+
+def test_malformed_resource_change_requires_review():
+    report = TerraformPlanScanner().scan({"resource_changes": [None]})
+    assert report.decision == "review"
+    assert any(item.rule_id == "TF-INPUT-001" for item in report.findings)
+
+
+def test_threshold_is_validated():
+    with pytest.raises(ValueError):
+        TerraformPlanScanner().scan({"resource_changes": []}, threshold=0)
 
 
 def test_detects_public_ssh_security_group():
@@ -42,6 +72,5 @@ def test_deletion_is_not_misreported_as_new_exposure():
 
 
 def test_invalid_plan_fails_closed():
-    import pytest
     with pytest.raises(ValueError):
         TerraformPlanScanner().scan({"resource_changes": "not-a-list"})
