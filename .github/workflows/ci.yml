@@ -13,7 +13,6 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -e '.[dev]'
-      - name: Lint (advisory)
-        run: ruff check .
-        continue-on-error: true
+      - name: Lint (Pyflakes and pycodestyle)
+        run: ruff check --select E,F .
       - run: pytest
