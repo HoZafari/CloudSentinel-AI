@@ -1,54 +1,105 @@
 from __future__ import annotations
+
+import json
 from typing import Any
+
 from cloudsentinel.models import Finding, ScanReport, Severity
 
 WEIGHT = {Severity.LOW: 5, Severity.MEDIUM: 15, Severity.HIGH: 30, Severity.CRITICAL: 50}
+SUPPORTED_TYPES = {
+    "aws_iam_policy", "aws_iam_role_policy", "aws_security_group", "aws_s3_bucket",
+    "azurerm_storage_account", "google_project_iam_member",
+    "kubernetes_pod", "kubernetes_deployment", "kubernetes_stateful_set",
+}
+
 
 class TerraformPlanScanner:
-    """Static checks over Terraform plan JSON; never applies changes."""
+    """Fail-closed static checks over Terraform plan JSON; never applies changes."""
 
     def scan(self, plan: dict[str, Any], threshold: int = 30) -> ScanReport:
         if not isinstance(plan, dict) or not isinstance(plan.get("resource_changes", []), list):
             raise ValueError("Invalid Terraform plan JSON: resource_changes must be a list")
+        if not isinstance(threshold, int) or not 1 <= threshold <= 100:
+            raise ValueError("threshold must be an integer between 1 and 100")
         findings: list[Finding] = []
-        for change in plan.get("resource_changes", []):
+        for index, change in enumerate(plan.get("resource_changes", [])):
             if not isinstance(change, dict):
+                findings.append(self._invalid_finding(f"resource_changes[{index}]", "Malformed resource change entry."))
                 continue
-            address = str(change.get("address", "unknown"))
-            resource_type = str(change.get("type", ""))
-            change_data = change.get("change") or {}
-            after = change_data.get("after") or {}
-            actions = change_data.get("actions", [])
-            if not isinstance(after, dict) or actions == ["delete"]:
+            address = str(change.get("address", f"resource_changes[{index}]"))
+            resource_type = change.get("type")
+            change_data = change.get("change")
+            if not isinstance(resource_type, str) or not isinstance(change_data, dict):
+                findings.append(self._invalid_finding(address, "Resource type or change object is missing or malformed."))
                 continue
-            findings.extend(self._scan_resource(address, resource_type, after))
+            actions = change_data.get("actions")
+            if not isinstance(actions, list) or any(not isinstance(item, str) for item in actions):
+                findings.append(self._invalid_finding(address, "Terraform change actions are missing or malformed."))
+                continue
+            if actions == ["delete"]:
+                continue
+            if resource_type not in SUPPORTED_TYPES:
+                findings.append(self._unsupported_finding(address, resource_type))
+                continue
+            if "after" not in change_data or not isinstance(change_data.get("after"), dict):
+                findings.append(self._invalid_finding(address, "Resource after-state is missing or malformed."))
+                continue
+            findings.extend(self._scan_resource(address, resource_type, change_data["after"]))
         score = min(100, sum(WEIGHT[item.severity] for item in findings))
         decision = "block" if score >= threshold else "review" if findings else "allow"
         return ScanReport(tuple(findings), score, decision)
 
+    @staticmethod
+    def _invalid_finding(address: str, rationale: str) -> Finding:
+        return Finding("TF-INPUT-001", "terraform", address, Severity.MEDIUM,
+                       "Terraform plan data could not be analysed", rationale,
+                       "Regenerate and validate the plan JSON; do not treat this resource as safe.")
+
+    @staticmethod
+    def _unsupported_finding(address: str, resource_type: str) -> Finding:
+        return Finding("TF-COVERAGE-001", "terraform", address, Severity.MEDIUM,
+                       "Resource type is not covered by this scanner",
+                       f"Resource type {resource_type!r} has no implemented security rules.",
+                       "Review with provider-specific controls or add a tested rule before deployment.")
+
     def _scan_resource(self, address: str, kind: str, after: dict[str, Any]) -> list[Finding]:
         out: list[Finding] = []
+
         def add(rule: str, provider: str, severity: Severity, title: str, rationale: str, fix: str) -> None:
             out.append(Finding(rule, provider, address, severity, title, rationale, fix))
 
-        if kind == "aws_iam_policy" or kind == "aws_iam_role_policy":
-            import json
+        if kind in {"aws_iam_policy", "aws_iam_role_policy"}:
             raw = after.get("policy")
             try:
                 policy = json.loads(raw) if isinstance(raw, str) else raw
             except (TypeError, ValueError):
                 policy = None
-            for statement in (policy or {}).get("Statement", []) if isinstance(policy, dict) else []:
-                actions = statement.get("Action", []) if isinstance(statement, dict) else []
-                resources = statement.get("Resource", []) if isinstance(statement, dict) else []
-                if actions == "*" or "*" in (actions if isinstance(actions, list) else []):
-                    if resources == "*" or "*" in (resources if isinstance(resources, list) else []):
+            if not isinstance(policy, dict) or not isinstance(policy.get("Statement"), (dict, list)):
+                add("AWS-IAM-002", "aws", Severity.HIGH, "IAM policy could not be analysed",
+                    "Policy JSON or Statement structure is malformed or missing.",
+                    "Correct the policy document and rerun the scan; do not deploy an unanalysed policy.")
+            else:
+                statements = policy["Statement"] if isinstance(policy["Statement"], list) else [policy["Statement"]]
+                for statement in statements:
+                    if not isinstance(statement, dict):
+                        add("AWS-IAM-002", "aws", Severity.HIGH, "IAM statement could not be analysed",
+                            "A policy Statement entry is not an object.", "Correct the statement and rerun the scan.")
+                        continue
+                    actions = statement.get("Action", [])
+                    resources = statement.get("Resource", [])
+                    action_wildcard = actions == "*" or (isinstance(actions, list) and "*" in actions)
+                    resource_wildcard = resources == "*" or (isinstance(resources, list) and "*" in resources)
+                    if action_wildcard and resource_wildcard:
                         add("AWS-IAM-001", "aws", Severity.CRITICAL, "Wildcard IAM permissions",
                             "Policy grants wildcard actions on wildcard resources.",
                             "Replace wildcard actions/resources with least-privilege statements.")
 
         if kind == "aws_security_group":
             for ingress in after.get("ingress", []) or []:
+                if not isinstance(ingress, dict):
+                    add("AWS-NET-002", "aws", Severity.HIGH, "Ingress rule could not be analysed",
+                        "A security-group ingress entry is malformed.", "Correct the ingress rule and rerun the scan.")
+                    continue
                 cidrs = ingress.get("cidr_blocks", []) or []
                 ports = {ingress.get("from_port"), ingress.get("to_port")}
                 if "0.0.0.0/0" in cidrs and (22 in ports or 3389 in ports or ingress.get("from_port") == 0):
@@ -63,8 +114,9 @@ class TerraformPlanScanner:
         if kind == "azurerm_storage_account":
             if after.get("allow_blob_public_access") is True:
                 add("AZ-STO-001", "azure", Severity.HIGH, "Public blob access enabled",
-                    "Storage account permits anonymous blob access.", "Disable allow_blob_public_access unless explicitly approved.")
-            if (after.get("network_rules") or {}).get("default_action") == "Allow":
+                    "Storage account permits anonymous blob access.", "Disable allow_blob_public_access unless approved.")
+            network_rules = after.get("network_rules") or {}
+            if isinstance(network_rules, dict) and network_rules.get("default_action") == "Allow":
                 add("AZ-NET-001", "azure", Severity.HIGH, "Storage network default action allows",
                     "Storage network rules default to Allow.", "Set default_action to Deny and allowlist required networks.")
 
@@ -74,19 +126,40 @@ class TerraformPlanScanner:
                 "Remove public principal and grant access to specific identities or groups.")
 
         if kind in {"kubernetes_pod", "kubernetes_deployment", "kubernetes_stateful_set"}:
-            spec = after.get("spec", {}) or {}
-            if isinstance(spec, list) and spec:
+            spec = after.get("spec", {})
+            if isinstance(spec, list) and spec and isinstance(spec[0], dict):
                 spec = spec[0]
-            pod_spec = spec.get("template", [{}])[0].get("spec", {}) if "template" in spec else spec
+            if not isinstance(spec, dict):
+                return [self._invalid_finding(address, "Kubernetes spec is malformed.")]
+            template = spec.get("template")
+            if isinstance(template, list):
+                template = template[0] if template and isinstance(template[0], dict) else {}
+            pod_spec = template.get("spec", {}) if isinstance(template, dict) else spec
+            if isinstance(pod_spec, list):
+                pod_spec = pod_spec[0] if pod_spec and isinstance(pod_spec[0], dict) else {}
+            if not isinstance(pod_spec, dict):
+                return [self._invalid_finding(address, "Kubernetes pod spec is malformed.")]
             containers = pod_spec.get("container", []) or pod_spec.get("containers", []) or []
+            if isinstance(containers, dict):
+                containers = [containers]
             for container in containers:
+                if not isinstance(container, dict):
+                    out.append(self._invalid_finding(address, "Kubernetes container entry is malformed."))
+                    continue
                 security = container.get("security_context", {}) or {}
+                if isinstance(security, list):
+                    security = security[0] if security and isinstance(security[0], dict) else {}
+                if not isinstance(security, dict):
+                    out.append(self._invalid_finding(address, "Kubernetes security_context is malformed."))
+                    continue
                 if security.get("privileged") is True:
                     add("K8S-SEC-001", "kubernetes", Severity.CRITICAL, "Privileged container",
-                        "Container is configured to run in privileged mode.", "Disable privileged mode and grant only required Linux capabilities.")
+                        "Container is configured to run in privileged mode.",
+                        "Disable privileged mode and grant only required Linux capabilities.")
                 if security.get("allow_privilege_escalation") is True:
                     add("K8S-SEC-002", "kubernetes", Severity.HIGH, "Privilege escalation enabled",
-                        "Container may gain additional privileges at runtime.", "Set allowPrivilegeEscalation=false and apply a restricted security context.")
+                        "Container may gain additional privileges at runtime.",
+                        "Set allowPrivilegeEscalation=false and apply a restricted security context.")
             if pod_spec.get("host_network") is True:
                 add("K8S-NET-001", "kubernetes", Severity.HIGH, "Pod uses host network",
                     "Pod shares the host network namespace.", "Disable host networking unless a documented exception exists.")
