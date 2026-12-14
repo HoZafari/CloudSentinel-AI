@@ -1,5 +1,9 @@
 # CloudSentinel AI
 
+[![CI](https://github.com/HoZafari/CloudSentinel-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/HoZafari/CloudSentinel-AI/actions/workflows/ci.yml)
+
+**Part of the [five-project agent security portfolio](https://github.com/HoZafari/AgentShield/blob/main/docs/PORTFOLIO.md).**
+
 **Multi-cloud infrastructure security analysis for Terraform plans.** CloudSentinel AI provides deterministic policy checks across AWS, Azure, GCP, and Kubernetes resources before infrastructure changes are applied.
 
 > Status: research-grade reference implementation. The current version scans Terraform plan JSON and produces findings with remediation guidance. It does not call cloud APIs, mutate infrastructure, or execute AI-generated remediation.
@@ -8,10 +12,14 @@
 
 | Provider | Example checks |
 |---|---|
-| AWS | Wildcard IAM actions/resources, public SSH/RDP ingress, public S3 ACL |
+| AWS | IAM wildcard and exclusion policies, public IPv4/IPv6 administrative port ranges, public S3 ACL |
 | Azure | Anonymous blob access, storage network default allow |
 | GCP | `allUsers` / `allAuthenticatedUsers` project IAM binding |
 | Kubernetes | Privileged containers, privilege escalation, host networking |
+
+## Proof-bound plan review
+
+The scanner flags unresolved after-state values and malformed resources rather than declaring them safe. A separate proof adapter binds the reviewed plan digest, account, region and resources to a proposed operation. See [coverage and limitations](docs/EXPOSURE_COVERAGE.md) and [action proof integration](docs/proof-carrying-actions-integration.md).
 
 ## Architecture
 
