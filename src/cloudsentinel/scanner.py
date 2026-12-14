@@ -17,9 +17,9 @@ class TerraformPlanScanner:
     """Fail-closed static checks over Terraform plan JSON; never applies changes."""
 
     def scan(self, plan: dict[str, Any], threshold: int = 30) -> ScanReport:
-        if not isinstance(plan, dict) or not isinstance(plan.get("resource_changes", []), list):
+        if not isinstance(plan, dict) or not isinstance(plan.get("resource_changes"), list):
             raise ValueError("Invalid Terraform plan JSON: resource_changes must be a list")
-        if not isinstance(threshold, int) or not 1 <= threshold <= 100:
+        if type(threshold) is not int or not 1 <= threshold <= 100:
             raise ValueError("threshold must be an integer between 1 and 100")
         findings: list[Finding] = []
         for index, change in enumerate(plan.get("resource_changes", [])):
@@ -36,6 +36,10 @@ class TerraformPlanScanner:
             if not isinstance(actions, list) or any(not isinstance(item, str) for item in actions):
                 findings.append(self._invalid_finding(address, "Terraform change actions are missing or malformed."))
                 continue
+            if actions not in (["no-op"], ["create"], ["read"], ["update"], ["delete"],
+                               ["delete", "create"], ["create", "delete"]):
+                findings.append(self._invalid_finding(address, "Unknown or empty Terraform action sequence."))
+                continue
             if actions == ["delete"]:
                 continue
             if resource_type not in SUPPORTED_TYPES:
@@ -44,7 +48,13 @@ class TerraformPlanScanner:
             if "after" not in change_data or not isinstance(change_data.get("after"), dict):
                 findings.append(self._invalid_finding(address, "Resource after-state is missing or malformed."))
                 continue
-            findings.extend(self._scan_resource(address, resource_type, change_data["after"]))
+            unknown = change_data.get("after_unknown", {})
+            if unknown:
+                findings.append(self._invalid_finding(address, "Terraform after-state contains unresolved values; review before deployment."))
+            try:
+                findings.extend(self._scan_resource(address, resource_type, change_data["after"]))
+            except (TypeError, ValueError, AttributeError):
+                findings.append(self._invalid_finding(address, "Resource attributes could not be analysed."))
         score = min(100, sum(WEIGHT[item.severity] for item in findings))
         decision = "block" if score >= threshold else "review" if findings else "allow"
         return ScanReport(tuple(findings), score, decision)
