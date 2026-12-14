@@ -95,10 +95,25 @@ class TerraformPlanScanner:
                         add("AWS-IAM-002", "aws", Severity.HIGH, "IAM statement could not be analysed",
                             "A policy Statement entry is not an object.", "Correct the statement and rerun the scan.")
                         continue
+                    if statement.get("Effect") == "Deny":
+                        continue
+                    if statement.get("Effect", "Allow") != "Allow":
+                        out.append(self._invalid_finding(address, "Unknown IAM statement effect."))
+                        continue
+                    if "NotAction" in statement or "NotResource" in statement:
+                        add("AWS-IAM-003", "aws", Severity.HIGH, "Broad IAM exclusion policy",
+                            "Allow statement uses NotAction or NotResource; effective permissions need review.",
+                            "Use explicit least-privilege actions and resources.")
                     actions = statement.get("Action", [])
                     resources = statement.get("Resource", [])
                     action_wildcard = actions == "*" or (isinstance(actions, list) and "*" in actions)
                     resource_wildcard = resources == "*" or (isinstance(resources, list) and "*" in resources)
+                    if not action_wildcard and isinstance(actions, (str, list)):
+                        action_list = [actions] if isinstance(actions, str) else actions
+                        if any(isinstance(a, str) and ("*" in a or "?" in a) for a in action_list):
+                            add("AWS-IAM-004", "aws", Severity.HIGH, "Wildcard service permissions",
+                                "Allow statement includes a wildcard service action.",
+                                "Review the effective permission set and enumerate required actions.")
                     if action_wildcard and resource_wildcard:
                         add("AWS-IAM-001", "aws", Severity.CRITICAL, "Wildcard IAM permissions",
                             "Policy grants wildcard actions on wildcard resources.",
@@ -111,8 +126,19 @@ class TerraformPlanScanner:
                         "A security-group ingress entry is malformed.", "Correct the ingress rule and rerun the scan.")
                     continue
                 cidrs = ingress.get("cidr_blocks", []) or []
-                ports = {ingress.get("from_port"), ingress.get("to_port")}
-                if "0.0.0.0/0" in cidrs and (22 in ports or 3389 in ports or ingress.get("from_port") == 0):
+                ipv6_cidrs = ingress.get("ipv6_cidr_blocks", []) or []
+                if not isinstance(cidrs, list) or not isinstance(ipv6_cidrs, list):
+                    out.append(self._invalid_finding(address, "Ingress CIDR list is malformed."))
+                    continue
+                public = "0.0.0.0/0" in cidrs or "::/0" in ipv6_cidrs
+                first, last = ingress.get("from_port"), ingress.get("to_port")
+                all_protocols = ingress.get("protocol") in ("-1", -1)
+                if public and not all_protocols and (type(first) is not int or type(last) is not int or not 0 <= first <= last <= 65535):
+                    out.append(self._invalid_finding(address, "Public ingress port range is malformed."))
+                    continue
+                admin_range = all_protocols or (type(first) is int and type(last) is int
+                                                and any(first <= port <= last for port in (22, 3389)))
+                if public and admin_range:
                     add("AWS-NET-001", "aws", Severity.CRITICAL, "Publicly exposed administrative port",
                         "SSH/RDP or all ports are reachable from the public internet.",
                         "Restrict source CIDRs to approved administrative networks and use managed access.")
