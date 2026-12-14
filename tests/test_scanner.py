@@ -74,3 +74,22 @@ def test_deletion_is_not_misreported_as_new_exposure():
 def test_invalid_plan_fails_closed():
     with pytest.raises(ValueError):
         TerraformPlanScanner().scan({"resource_changes": "not-a-list"})
+
+def test_missing_resource_changes_is_not_a_clean_plan():
+    with pytest.raises(ValueError):
+        TerraformPlanScanner().scan({})
+
+@pytest.mark.parametrize("actions", [[], ["unexpected"]])
+def test_unknown_actions_require_review(actions):
+    p = plan("aws_s3_bucket", {"acl": "private"})
+    p["resource_changes"][0]["change"]["actions"] = actions
+    assert TerraformPlanScanner().scan(p).decision != "allow"
+
+def test_unresolved_after_state_requires_review():
+    p = plan("aws_s3_bucket", {"acl": "private"})
+    p["resource_changes"][0]["change"]["after_unknown"] = {"acl": True}
+    assert TerraformPlanScanner().scan(p).decision != "allow"
+
+def test_malformed_nested_attributes_require_review():
+    p = plan("aws_security_group", {"ingress": 123})
+    assert TerraformPlanScanner().scan(p).decision != "allow"
