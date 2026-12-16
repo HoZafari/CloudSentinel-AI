@@ -1,5 +1,7 @@
 # CloudSentinel AI
 
+> **This repository is archived.** Its code moved into [AgentShield](https://github.com/HoZafari/AgentShield) as [`agentshield.integrations.terraform`](https://github.com/HoZafari/AgentShield/tree/main/src/agentshield/integrations/terraform), where it shares one proof format and test suite with the other controls. Install with `pip install -e .` from AgentShield and import `agentshield.integrations.terraform`. This copy is kept read-only for history.
+
 [![CI](https://github.com/HoZafari/CloudSentinel-AI/actions/workflows/ci.yml/badge.svg)](https://github.com/HoZafari/CloudSentinel-AI/actions/workflows/ci.yml)
 
 **Part of the [five-project agent security portfolio](https://github.com/HoZafari/AgentShield/blob/main/docs/PORTFOLIO.md).**
